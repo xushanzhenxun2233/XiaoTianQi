@@ -21,6 +21,7 @@ import java.net.URLEncoder;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Calendar;
+import java.util.Collections;
 import java.util.Date;
 import java.util.Iterator;
 import java.util.List;
@@ -719,38 +720,177 @@ public class WeatherRepository {
         return new CityOption("当前位置", "", "", "", lat, lon);
     }
 
+    /** 行政区划后缀，搜索前先剥离：腾讯联想接口不接受“闵行区”“石首市”这类完整写法 */
+    private static final String[] ADMIN_SUFFIXES = new String[] {
+            "特别行政区", "自治区", "自治州", "自治县", "自治旗",
+            "地区", "新区", "省", "市", "区", "县", "旗", "盟", "镇", "乡", "街道"
+    };
+
+    private static final int MAX_SEARCH_RESULTS = 20;
+
+    private static String stripAdminSuffix(String s) {
+        if (s == null) return "";
+        String t = s.trim();
+        for (String suf : ADMIN_SUFFIXES) {
+            if (t.length() > suf.length() && t.endsWith(suf)) {
+                return t.substring(0, t.length() - suf.length());
+            }
+        }
+        return t;
+    }
+
     /**
-     * 中国大陆直连城市搜索（腾讯天气，支持搜索县级市如“石首”、“监利”、“公安”）
+     * 由宽到窄生成候选词：原文 -> 去掉行政区划后缀 -> 逐步截短末尾 -> 前两个字，
+     * 保证“闵行区”“浦东新区”“新疆维吾尔自治区”这类写法也能命中。
+     */
+    private static List<String> buildQueryCandidates(String raw) {
+        List<String> cands = new ArrayList<>();
+        if (raw == null) return cands;
+        String trimmed = raw.trim().replace(" ", "").replace("\u3000", "");
+        if (trimmed.isEmpty()) return cands;
+        addCandidate(cands, trimmed);
+        String stripped = stripAdminSuffix(trimmed);
+        addCandidate(cands, stripped);
+
+        // 逐步截短（不低于两个字，避免一个字过度放宽导致结果跑偏）
+        String s = stripped;
+        while (s.length() > 2 && cands.size() < 3) {
+            s = s.substring(0, s.length() - 1);
+            addCandidate(cands, s);
+        }
+        // 兜底：只取前两个字，如“新疆维吾尔自治区” -> “新疆”
+        if (stripped.length() > 2) {
+            addCandidate(cands, stripped.substring(0, 2));
+        }
+        return cands;
+    }
+
+    private static void addCandidate(List<String> list, String cand) {
+        if (cand == null) return;
+        String c = cand.trim();
+        if (c.isEmpty()) return;
+        if (!list.contains(c)) list.add(c);
+    }
+
+    /** 补全“区/县/市”后缀，便于长辈一眼看清是区还是县（直辖市下辖区县优先补“区”） */
+    private static String withAdminSuffix(String name, String prov) {
+        if (name == null) return "";
+        String n = name.trim();
+        if (n.isEmpty()) return n;
+        if (n.endsWith("区") || n.endsWith("县") || n.endsWith("市")
+                || n.endsWith("旗") || n.endsWith("盟") || n.endsWith("地区")) {
+            return n;
+        }
+        if ("北京".equals(prov) || "上海".equals(prov) || "天津".equals(prov) || "重庆".equals(prov)) {
+            // 直辖市本身补“市”，其下辖区县补“区”
+            if (n.equals(prov)) return n + "市";
+            return n + "区";
+        }
+        return n;
+    }
+
+    private static String buildSearchDisplayName(String prov, String city, String county) {
+        if (county != null && !county.isEmpty() && !county.equals(city)) {
+            return withAdminSuffix(county, prov);
+        }
+        return withAdminSuffix(city, prov);
+    }
+
+    private static int bestScore(CityOption c, String matched, String raw) {
+        int a = scoreCityMatch(c, matched);
+        int b = scoreCityMatch(c, raw);
+        return Math.max(a, b);
+    }
+
+    private static int scoreCityMatch(CityOption c, String q) {
+        if (q == null || q.isEmpty()) return 0;
+        String county = c.county != null ? c.county : "";
+        String city = c.city != null ? c.city : "";
+        String name = c.name != null ? c.name : "";
+        int score = 0;
+        if (county.equals(q) || city.equals(q) || name.equals(q)) score += 100;
+        if (county.startsWith(q) || city.startsWith(q) || name.startsWith(q)) score += 60;
+        if (county.contains(q) || city.contains(q) || name.contains(q)) score += 30;
+        // 名称越短通常越接近用户想找的那一级行政区
+        score -= Math.min(name.length(), 12);
+        return score;
+    }
+
+    private List<CityOption> queryTencentCityLike(String q) throws Exception {
+        List<CityOption> list = new ArrayList<>();
+        if (q == null || q.isEmpty()) return list;
+        String urlStr = "https://wis.qq.com/city/like?source=pc&city=" + URLEncoder.encode(q, "UTF-8");
+        String body = httpGet(urlStr);
+        JSONObject root = new JSONObject(body);
+        JSONObject dataObj = root.optJSONObject("data");
+        if (dataObj == null) return list;
+
+        Iterator<String> keys = dataObj.keys();
+        while (keys.hasNext()) {
+            String val = dataObj.optString(keys.next(), "");
+            if (val == null || val.trim().isEmpty()) continue;
+            String[] parts = val.split(",");
+            String prov = parts.length >= 1 ? parts[0].trim() : "";
+            String city = parts.length >= 2 ? parts[1].trim() : prov;
+            String county = parts.length >= 3 ? parts[2].trim() : "";
+            if (prov.isEmpty() && city.isEmpty()) continue;
+            String display = buildSearchDisplayName(prov, city, county);
+            if (display.isEmpty()) continue;
+            list.add(new CityOption(display, prov, city, county, 0, 0));
+        }
+        return list;
+    }
+
+    /**
+     * 中国大陆直连城市搜索（腾讯天气联想接口）。
+     * 放宽策略：
+     * 1) 输入一个字即可联想（如“闵” -> 闵行区）；
+     * 2) 自动剥离“市/区/县/新区/自治州”等后缀，输入“闵行区”也能搜到；
+     * 3) 首次无结果时逐级截短重试，避免因多打一个字而搜不到；
+     * 4) 结果按匹配度排序并去重，最多返回 20 条。
      */
     public List<CityOption> searchCities(String query) throws Exception {
         List<CityOption> result = new ArrayList<>();
         if (query == null || query.trim().isEmpty()) return result;
 
-        String encoded = URLEncoder.encode(query.trim(), "UTF-8");
-        String urlStr = "https://wis.qq.com/city/like?source=pc&city=" + encoded;
-        String body = httpGet(urlStr);
-        JSONObject root = new JSONObject(body);
-        JSONObject dataObj = root.optJSONObject("data");
-        if (dataObj == null) return result;
+        List<String> candidates = buildQueryCandidates(query);
+        if (candidates.isEmpty()) return result;
 
-        Iterator<String> keys = dataObj.keys();
-        while (keys.hasNext() && result.size() < 8) {
-            String key = keys.next();
-            String val = dataObj.optString(key, "");
-            if (val.isEmpty()) continue;
-            String[] parts = val.split(",");
-            String prov = parts.length >= 1 ? parts[0].trim() : "";
-            String city = parts.length >= 2 ? parts[1].trim() : prov;
-            String county = parts.length >= 3 ? parts[2].trim() : "";
-            String displayName;
-            if (!county.isEmpty() && !county.equals(city)) {
-                displayName = city + county;
-            } else {
-                displayName = city;
+        String matchedQuery = query.trim();
+        for (String cand : candidates) {
+            List<CityOption> part;
+            try {
+                part = queryTencentCityLike(cand);
+            } catch (Exception e) {
+                continue;
             }
-            result.add(new CityOption(displayName, prov, city, county, 0, 0));
+            if (part.isEmpty()) continue;
+            matchedQuery = cand;
+            result.addAll(part);
+            break; // 取最贴近原始输入的一档结果，避免过度放宽导致结果跑偏
         }
-        return result;
+
+        // 去重（同一省/市/县只保留一条）
+        List<CityOption> deduped = new ArrayList<>();
+        List<String> seenKeys = new ArrayList<>();
+        for (CityOption c : result) {
+            String key = (c.province != null ? c.province : "") + "|"
+                    + (c.city != null ? c.city : "") + "|"
+                    + (c.county != null ? c.county : "");
+            if (seenKeys.contains(key)) continue;
+            seenKeys.add(key);
+            deduped.add(c);
+        }
+
+        // 按匹配度排序（原文与剥离后缀后的词取较高分，保证输入“通州区”时北京通州排在前）
+        final String sortKey = matchedQuery;
+        final String rawKey = query.trim();
+        Collections.sort(deduped, (a, b) -> bestScore(b, sortKey, rawKey) - bestScore(a, sortKey, rawKey));
+
+        if (deduped.size() > MAX_SEARCH_RESULTS) {
+            return new ArrayList<>(deduped.subList(0, MAX_SEARCH_RESULTS));
+        }
+        return deduped;
     }
 
     /**

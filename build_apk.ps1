@@ -1,6 +1,7 @@
-$ErrorActionPreference = "Stop"
+﻿$ErrorActionPreference = "Stop"
 
-$projectDir = "C:\Users\wangz\.gemini\antigravity\scratch\XiaoTianQi"
+$projectDir = $PSScriptRoot
+if (-not $projectDir) { $projectDir = (Get-Location).Path }
 $sdkDir = "C:\Users\wangz\AppData\Local\Android\Sdk"
 $buildTools = "$sdkDir\build-tools\34.0.0"
 $androidJar = "$sdkDir\platforms\android-34\android.jar"
@@ -62,7 +63,7 @@ if (-not (Test-Path $keystore)) {
     if ($LASTEXITCODE -ne 0) { throw "keytool failed" }
 }
 
-$finalApk = "$distDir\XiaFengGuan-v1.7.1.apk"
+$finalApk = "$distDir\XiaFengGuan-v1.7.6.apk"
 & $apksigner sign --ks $keystore --ks-pass pass:android --ks-key-alias xiao_debug --key-pass pass:android --out $finalApk $alignedApk
 if ($LASTEXITCODE -ne 0) { throw "apksigner sign failed" }
 

@@ -8,9 +8,11 @@ import android.content.Intent;
 import android.graphics.Typeface;
 import android.os.Bundle;
 import android.util.TypedValue;
+import android.view.Gravity;
 import android.view.View;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -128,7 +130,111 @@ public class SettingsActivity extends Activity implements TtsManager.Callback {
         });
 
         setupTestButtons();
+        setupTestSwitches();
         refreshSelectionStates();
+    }
+
+    private interface OnSwitchChanged {
+        void onChanged(boolean isChecked);
+    }
+
+    /** 功能测试区：各功能的持久化开关（语音播报 / 首次引导 / 悬浮窗 / 通知） */
+    private void setupTestSwitches() {
+        LinearLayout container = findViewById(R.id.layoutTestSwitches);
+        if (container == null) return;
+        container.removeAllViews();
+
+        addSwitchRow(container, "语音播报",
+                "开启后打开应用自动播报今日天气",
+                "已关闭：打开应用不再自动播报",
+                AppSettings.isTtsEnabled(this), isChecked -> {
+                    AppSettings.setTtsEnabled(this, isChecked);
+                    if (isChecked) {
+                        ttsManager.speak("语音播报已开启。");
+                    } else {
+                        ttsManager.stop();
+                    }
+                    Toast.makeText(this, isChecked ? "语音播报已开启" : "语音播报已关闭",
+                            Toast.LENGTH_SHORT).show();
+                });
+
+        addSwitchRow(container, "首次使用引导",
+                "开启后下次启动会弹出权限引导与新手提示",
+                "已关闭：启动不再弹出权限引导与新手提示",
+                AppSettings.isOnboardingEnabled(this), isChecked -> {
+                    AppSettings.setOnboardingEnabled(this, isChecked);
+                    if (isChecked) {
+                        // 重新开启时重置完成标记，下次启动重新走一遍引导
+                        AppSettings.setOnboardingDone(this, false);
+                    }
+                    Toast.makeText(this, isChecked ? "首次使用引导已开启（下次启动生效）" : "首次使用引导已关闭",
+                            Toast.LENGTH_SHORT).show();
+                });
+
+        addSwitchRow(container, "极端天气悬浮窗",
+                "检测到极端天气时弹卡片，每天最多一次，其余走通知",
+                "已关闭：不再弹出悬浮窗卡片，全部走通知",
+                AppSettings.isOverlayAlertEnabled(this), isChecked -> {
+                    AppSettings.setOverlayAlertEnabled(this, isChecked);
+                    Toast.makeText(this, isChecked ? "极端天气悬浮窗已开启" : "极端天气悬浮窗已关闭",
+                            Toast.LENGTH_SHORT).show();
+                });
+
+        addSwitchRow(container, "极端天气通知",
+                "检测到极端天气时，通知栏推送提醒",
+                "已关闭：不再推送通知栏提醒",
+                AppSettings.isNotifyAlertEnabled(this), isChecked -> {
+                    AppSettings.setNotifyAlertEnabled(this, isChecked);
+                    Toast.makeText(this, isChecked ? "极端天气通知已开启" : "极端天气通知已关闭",
+                            Toast.LENGTH_SHORT).show();
+                });
+    }
+
+    private void addSwitchRow(LinearLayout parent, String title, String onHint, String offHint,
+                              boolean checked, OnSwitchChanged callback) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        rlp.topMargin = dp(8);
+        row.setLayoutParams(rlp);
+        row.setBackgroundColor(0xFFF3F3F3);
+        row.setPadding(dp(14), dp(8), dp(10), dp(8));
+
+        LinearLayout textBox = new LinearLayout(this);
+        textBox.setOrientation(LinearLayout.VERTICAL);
+        textBox.setLayoutParams(new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView tvTitle = new TextView(this);
+        tvTitle.setText(title);
+        tvTitle.setTextColor(0xFF111111);
+        tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        tvTitle.setTypeface(null, Typeface.BOLD);
+        textBox.addView(tvTitle);
+
+        final TextView tvHint = new TextView(this);
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        hlp.topMargin = dp(2);
+        tvHint.setLayoutParams(hlp);
+        tvHint.setText(checked ? onHint : offHint);
+        tvHint.setTextColor(0xFF666666);
+        tvHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        textBox.addView(tvHint);
+
+        row.addView(textBox);
+
+        Switch sw = new Switch(this);
+        sw.setChecked(checked);
+        sw.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            tvHint.setText(isChecked ? onHint : offHint);
+            callback.onChanged(isChecked);
+        });
+        row.addView(sw);
+
+        parent.addView(row);
     }
 
     private void setupApiOptions() {
@@ -174,6 +280,7 @@ public class SettingsActivity extends Activity implements TtsManager.Callback {
                 {"TEST: 极端高温（38°C 红色 + 闪烁5秒）", "test_extreme_heat"},
                 {"TEST: 严寒大雪（-6°C 蓝色 + 闪烁5秒）", "test_extreme_cold"},
                 {"TEST: 雷暴暴雨大风（绿色 + 高对比度提醒 + 闪烁5秒）", "test_extreme_storm"},
+                {"TEST: 重新走一遍首次使用引导（权限 + 新手提示）", "test_onboarding"},
                 {"TEST: 断网状态（顶部地区置灰禁止切换）", "test_offline_mode"},
                 {"TEST: 数据严重过期（引导打开流量弹窗）", "test_expired_data"},
                 {"TEST: 无 TTS 引擎（引导安装语音引擎弹窗）", "test_no_tts"},

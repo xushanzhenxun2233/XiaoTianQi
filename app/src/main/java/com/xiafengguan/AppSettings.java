@@ -10,6 +10,14 @@ public final class AppSettings {
     private static final String PREFS_NAME = "xiao_app_settings";
     private static final String KEY_FONT_SCALE = "app_font_scale";
     private static final String KEY_SPEECH_RATE = "tts_speech_rate";
+    private static final String KEY_TTS_ENABLED = "tts_enabled";
+    private static final String KEY_ONBOARDING_DONE = "onboarding_done";
+    private static final String KEY_ONBOARDING_ENABLED = "onboarding_enabled";
+    private static final String KEY_OVERLAY_ALERT_ENABLED = "extreme_overlay_enabled";
+    private static final String KEY_NOTIFY_ALERT_ENABLED = "extreme_notify_enabled";
+    private static final String KEY_LAST_OVERLAY_DATE = "last_overlay_date";
+    private static final String KEY_LAST_ALERT_TEXT = "last_alert_text";
+    private static final String KEY_LAST_ALERT_AT = "last_alert_at";
     private static final String KEY_PROVIDER = "weather_provider_name";
     private static final String KEY_API_ID = "selected_weather_api_id";
     private static final String KEY_CUSTOM_API_URL = "custom_weather_api_url";
@@ -53,6 +61,106 @@ public final class AppSettings {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .putFloat(KEY_SPEECH_RATE, rate)
+                .apply();
+    }
+
+    /**
+     * 语音播报总开关（设置页“功能测试”里可切换）：
+     * 关闭后打开应用不再自动播报，主页顶部的“开启播报”仍可临时手动播报一次。
+     */
+    public static boolean isTtsEnabled(Context context) {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_TTS_ENABLED, true);
+    }
+
+    public static void setTtsEnabled(Context context, boolean enabled) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_TTS_ENABLED, enabled)
+                .apply();
+    }
+
+    /** 首次使用引导（定位/通知/悬浮窗权限 + 新手提示）是否已完成 */
+    public static boolean isOnboardingDone(Context context) {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_ONBOARDING_DONE, false);
+    }
+
+    public static void setOnboardingDone(Context context, boolean done) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_ONBOARDING_DONE, done)
+                .apply();
+    }
+
+    /** 首次使用引导（权限引导 + 新手提示）总开关 */
+    public static boolean isOnboardingEnabled(Context context) {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_ONBOARDING_ENABLED, true);
+    }
+
+    public static void setOnboardingEnabled(Context context, boolean enabled) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_ONBOARDING_ENABLED, enabled)
+                .apply();
+    }
+
+    /** 极端天气悬浮窗提醒开关 */
+    public static boolean isOverlayAlertEnabled(Context context) {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_OVERLAY_ALERT_ENABLED, true);
+    }
+
+    public static void setOverlayAlertEnabled(Context context, boolean enabled) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_OVERLAY_ALERT_ENABLED, enabled)
+                .apply();
+    }
+
+    /** 极端天气通知栏提醒开关 */
+    public static boolean isNotifyAlertEnabled(Context context) {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_NOTIFY_ALERT_ENABLED, true);
+    }
+
+    public static void setNotifyAlertEnabled(Context context, boolean enabled) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_NOTIFY_ALERT_ENABLED, enabled)
+                .apply();
+    }
+
+    /** 记录最近一次弹出极端天气悬浮窗的日期（yyyy-MM-dd），用于「每天最多一次」限制 */
+    public static String getLastOverlayDate(Context context) {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_LAST_OVERLAY_DATE, "");
+    }
+
+    public static void setLastOverlayDate(Context context, String date) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_LAST_OVERLAY_DATE, date != null ? date : "")
+                .apply();
+    }
+
+    /** 上次极端天气提醒的文本与时间，用于跨启动去重（同内容 2 小时内不重复通知） */
+    public static String getLastAlertText(Context context) {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_LAST_ALERT_TEXT, "");
+    }
+
+    public static long getLastAlertAt(Context context) {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getLong(KEY_LAST_ALERT_AT, 0L);
+    }
+
+    public static void setLastAlert(Context context, String text, long at) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_LAST_ALERT_TEXT, text != null ? text : "")
+                .putLong(KEY_LAST_ALERT_AT, at)
                 .apply();
     }
 

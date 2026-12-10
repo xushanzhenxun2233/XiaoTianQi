@@ -21,14 +21,21 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.text.Editable;
+import android.text.SpannableString;
+import android.text.Spanned;
 import android.text.TextUtils;
+import android.text.TextWatcher;
+import android.text.style.StyleSpan;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
+import android.view.inputmethod.EditorInfo;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -37,13 +44,20 @@ import com.xiafengguan.WeatherModels.DailyForecast;
 import com.xiafengguan.WeatherModels.LaborAdvice;
 import com.xiafengguan.WeatherModels.WeatherData;
 
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity implements TtsManager.Callback, LocationListener {
 
     private static final int REQ_LOCATION = 1001;
+    private static final int REQ_LOCATION_ONBOARD = 1101;
+    private static final int REQ_NOTIFICATION_ONBOARD = 1102;
+    private static final int REQ_OVERLAY_ONBOARD = 1103;
     private static final long GPS_TIMEOUT_MS = 8000L;
 
     private static class NetStateCallback extends ConnectivityManager.NetworkCallback {
@@ -93,6 +107,7 @@ public class MainActivity extends Activity implements TtsManager.Callback, Locat
     private LaborAdvice currentAdvice;
     private boolean hasAutoSpoken = false;
     private boolean ttsPausedTemporarily = false; // 默认开启播报，顶部可暂时关闭
+    private boolean appliedTtsEnabled = true;     // 设置页“语音播报总开关”的当前值
     private boolean hasShownTtsDialog = false;
     private boolean hasShownExpiredDialog = false;
     private boolean waitingForGps = false;
@@ -101,6 +116,10 @@ public class MainActivity extends Activity implements TtsManager.Callback, Locat
     private String appliedApiId = AppSettings.API_TENCENT;
     private String appliedCustomApiUrl = "";
     private int flashStep = 0;
+    private boolean weatherFlowStarted = false;
+    private String lastExtremeAlertKey = "";
+    private long lastExtremeAlertAt = 0L;
+    private ExtremeWeatherAlert extremeAlert;
 
     private final Runnable extremeFlashTask = this::stepExtremeFlash;
 
@@ -146,6 +165,8 @@ public class MainActivity extends Activity implements TtsManager.Callback, Locat
         appliedFontScale = AppSettings.getFontScale(this);
         appliedApiId = AppSettings.getSelectedApiId(this);
         appliedCustomApiUrl = AppSettings.getCustomApiUrl(this);
+        appliedTtsEnabled = AppSettings.isTtsEnabled(this);
+        ttsPausedTemporarily = !appliedTtsEnabled; // 总开关关闭时，本次启动不自动播报
         setContentView(R.layout.activity_main);
 
         bindViews();
@@ -166,9 +187,162 @@ public class MainActivity extends Activity implements TtsManager.Callback, Locat
             renderWeather(cached);
         }
 
-        // 若未手动固定城市，先请求 GPS 定位授权；无权限默认展示荆州石首市
+        extremeAlert = new ExtremeWeatherAlert(this);
+
+        // 首次使用：先走权限引导 + 新手提示，完成后再取天气（可在设置-功能测试里关闭）
+        if (!AppSettings.isOnboardingDone(this) && AppSettings.isOnboardingEnabled(this)) {
+            startOnboarding();
+        } else {
+            startWeatherFlow();
+        }
+    }
+
+    /**
+     * 首次使用引导：定位 → 通知 → 悬浮窗 → 新手提示。
+     * 每一步都可跳过，全部走完后才开始取天气。
+     */
+    private void startOnboarding() {
+        new AlertDialog.Builder(this)
+                .setTitle("欢迎使用遐风观")
+                .setMessage("先花 10 秒完成 3 项权限设置，天气提醒才能正常显示。\n\n"
+                        + "① 定位：显示你所在位置的天气（不授权默认显示荆州石首市）\n"
+                        + "② 通知：极端天气时在通知栏提醒\n"
+                        + "③ 悬浮窗：极端天气时在屏幕上弹出提醒卡片")
+                .setPositiveButton("开始设置", (d, w) -> showOnboardingLocationStep())
+                .setNegativeButton("直接进入", (d, w) -> finishOnboarding())
+                .setCancelable(false)
+                .show();
+    }
+
+    private void showOnboardingLocationStep() {
+        if (hasLocationPermission()) {
+            showOnboardingNotificationStep();
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("第 1 步 / 3：定位权限")
+                .setMessage("用于自动显示你所在位置的天气。\n不授权也可以手动点左上角切换城市。")
+                .setPositiveButton("允许定位", (d, w) -> requestPermissions(new String[] {
+                        Manifest.permission.ACCESS_FINE_LOCATION,
+                        Manifest.permission.ACCESS_COARSE_LOCATION
+                }, REQ_LOCATION_ONBOARD))
+                .setNegativeButton("暂不授权", (d, w) -> showOnboardingNotificationStep())
+                .setCancelable(false)
+                .show();
+    }
+
+    private void showOnboardingNotificationStep() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
+                || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
+            showOnboardingOverlayStep();
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("第 2 步 / 3：通知权限")
+                .setMessage("出现高温、严寒、暴雨、雷暴、大风等极端天气时，在通知栏提醒你。")
+                .setPositiveButton("允许通知", (d, w) -> requestPermissions(
+                        new String[] { Manifest.permission.POST_NOTIFICATIONS }, REQ_NOTIFICATION_ONBOARD))
+                .setNegativeButton("暂不授权", (d, w) -> showOnboardingOverlayStep())
+                .setCancelable(false)
+                .show();
+    }
+
+    private void showOnboardingOverlayStep() {
+        if (ExtremeWeatherAlert.canDrawOverlay(this)) {
+            showOnboardingTips();
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("第 3 步 / 3：悬浮窗权限")
+                .setMessage("检测到极端天气时，会在屏幕上方弹出提醒卡片，说明是哪种极端天气，点「我知道了」即可关闭。\n\n"
+                        + "在接下来打开的页面里找到「遐风观」，打开「允许显示在其他应用上层」。")
+                .setPositiveButton("去开启", (d, w) -> openOverlayPermissionPage())
+                .setNegativeButton("暂不开启", (d, w) -> showOnboardingTips())
+                .setCancelable(false)
+                .show();
+    }
+
+    private void openOverlayPermissionPage() {
+        try {
+            Intent intent = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    android.net.Uri.parse("package:" + getPackageName()));
+            startActivityForResult(intent, REQ_OVERLAY_ONBOARD);
+        } catch (Exception e) {
+            Toast.makeText(this, "无法打开悬浮窗设置页，请到系统设置中手动开启", Toast.LENGTH_LONG).show();
+            showOnboardingTips();
+        }
+    }
+
+    /** 新手提示：说明背景色含义、极端天气闪烁、位置切换入口 */
+    private void showOnboardingTips() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(6), dp(20), dp(6));
+
+        addTipRow(box, 0xFF2E7D32, "背景色随气温变化：越舒适越接近绿色");
+        addTipRow(box, 0xFF1565C0, "越冷越接近蓝色");
+        addTipRow(box, 0xFFC62828, "越热越接近红色");
+        addTipRow(box, 0xFFFFB300, "出现极端天气时，顶部提醒会红黄闪烁");
+        addTipRow(box, 0xFF111111, "天气位置在左上角点城市名即可切换");
+
+        new AlertDialog.Builder(this)
+                .setTitle("新手提示")
+                .setView(box)
+                .setPositiveButton("我知道了", (d, w) -> finishOnboarding())
+                .setCancelable(false)
+                .show();
+    }
+
+    private void addTipRow(LinearLayout parent, int dotColor, String text) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        rlp.topMargin = dp(9);
+        row.setLayoutParams(rlp);
+
+        View dot = new View(this);
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(10), dp(10));
+        dlp.topMargin = dp(6);
+        dot.setLayoutParams(dlp);
+        android.graphics.drawable.GradientDrawable oval = new android.graphics.drawable.GradientDrawable();
+        oval.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+        oval.setColor(dotColor);
+        dot.setBackground(oval);
+        row.addView(dot);
+
+        TextView tv = new TextView(this);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        tlp.leftMargin = dp(10);
+        tv.setLayoutParams(tlp);
+        tv.setText(text);
+        tv.setTextColor(0xFF222222);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        tv.setLineSpacing(dp(3), 1f);
+        row.addView(tv);
+
+        parent.addView(row);
+    }
+
+    private void finishOnboarding() {
+        AppSettings.setOnboardingDone(this, true);
+        startWeatherFlow();
+    }
+
+    /** 引导结束（或老用户启动）后真正开始取天气 */
+    private void startWeatherFlow() {
+        if (weatherFlowStarted) return;
+        weatherFlowStarted = true;
+
         if (!repository.hasManualCity()) {
-            requestLocationOrFallback();
+            if (hasLocationPermission()) {
+                startGpsLocationAndFetch();
+            } else {
+                // 引导阶段已询问过，不再重复弹窗，直接兜底默认城市
+                repository.saveCity(WeatherRepository.DEFAULT_CITY, false);
+                loadWeatherForCity(WeatherRepository.DEFAULT_CITY, true);
+            }
         } else {
             loadWeatherForCity(repository.getSavedCity(), true);
         }
@@ -207,11 +381,11 @@ public class MainActivity extends Activity implements TtsManager.Callback, Locat
             if (!ttsPausedTemporarily) {
                 ttsPausedTemporarily = true;
                 ttsManager.stop();
-                btnToggleTts.setText("开启播报");
+                updateTtsToggleLabel();
                 Toast.makeText(MainActivity.this, "已暂时关闭播报", Toast.LENGTH_SHORT).show();
             } else {
                 ttsPausedTemporarily = false;
-                btnToggleTts.setText("关闭播报");
+                updateTtsToggleLabel();
                 speakTodayWeather(true);
             }
         });
@@ -227,6 +401,13 @@ public class MainActivity extends Activity implements TtsManager.Callback, Locat
 
         btnOpenData.setOnClickListener(v -> openMobileDataSettings());
         layoutTtsBanner.setOnClickListener(v -> showInstallTtsDialog(ttsManager.getUnavailableReason()));
+
+        updateTtsToggleLabel();
+    }
+
+    private void updateTtsToggleLabel() {
+        if (btnToggleTts == null) return;
+        btnToggleTts.setText(ttsPausedTemporarily ? "开启播报" : "关闭播报");
     }
 
     @Override
@@ -250,8 +431,22 @@ public class MainActivity extends Activity implements TtsManager.Callback, Locat
             return;
         }
         updateCitySwitchState(!simulatedOffline && isNetworkConnected());
+        // 设置页关闭“极端天气悬浮窗”后，回到主页立即收起已显示的浮窗
+        if (extremeAlert != null && !AppSettings.isOverlayAlertEnabled(this)) {
+            extremeAlert.dismissOverlay();
+        }
         if (ttsManager != null) {
             ttsManager.setSpeechRate(AppSettings.getSpeechRate(this));
+        }
+        // 设置页里的“语音播报总开关”变化后，回到主页立即生效
+        boolean ttsEnabledNow = AppSettings.isTtsEnabled(this);
+        if (ttsEnabledNow != appliedTtsEnabled) {
+            appliedTtsEnabled = ttsEnabledNow;
+            ttsPausedTemporarily = !ttsEnabledNow;
+            if (!ttsEnabledNow && ttsManager != null) {
+                ttsManager.stop();
+            }
+            updateTtsToggleLabel();
         }
         String nowApi = AppSettings.getSelectedApiId(this);
         String nowCustomUrl = AppSettings.getCustomApiUrl(this);
@@ -349,6 +544,14 @@ public class MainActivity extends Activity implements TtsManager.Callback, Locat
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_LOCATION_ONBOARD) {
+            showOnboardingNotificationStep();
+            return;
+        }
+        if (requestCode == REQ_NOTIFICATION_ONBOARD) {
+            showOnboardingOverlayStep();
+            return;
+        }
         if (requestCode == REQ_LOCATION) {
             if (hasLocationPermission()) {
                 startGpsLocationAndFetch();
@@ -357,6 +560,17 @@ public class MainActivity extends Activity implements TtsManager.Callback, Locat
                 Toast.makeText(this, "未获取定位权限，已默认显示荆州石首市天气", Toast.LENGTH_SHORT).show();
                 loadWeatherForCity(WeatherRepository.DEFAULT_CITY, true);
             }
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_OVERLAY_ONBOARD) {
+            if (ExtremeWeatherAlert.canDrawOverlay(this)) {
+                Toast.makeText(this, "悬浮窗权限已开启", Toast.LENGTH_SHORT).show();
+            }
+            showOnboardingTips();
         }
     }
 
@@ -826,6 +1040,54 @@ public class MainActivity extends Activity implements TtsManager.Callback, Locat
         layoutExtremeAlert.setVisibility(View.VISIBLE);
         flashStep = 0;
         mainHandler.post(extremeFlashTask);
+
+        maybeShowExtremeAlert(alertSb.toString());
+    }
+
+    /**
+     * 极端天气提醒策略：
+     * 1) 悬浮窗每天最多弹出 1 次（跨天自动重置），避免反复遮挡屏幕；
+     * 2) 其余情况一律走通知栏，同一内容的通知 2 小时内不重复，防止刷新时刷屏；
+     * 3) 未授予悬浮窗/通知权限或对应开关关闭时，各自静默跳过。
+     */
+    private void maybeShowExtremeAlert(String hazardSummary) {
+        if (TextUtils.isEmpty(hazardSummary)) return;
+        long now = System.currentTimeMillis();
+        if (lastExtremeAlertAt <= 0L) {
+            // 冷启动时恢复上次提醒记录，避免每次打开应用都重复推送同样内容
+            lastExtremeAlertKey = AppSettings.getLastAlertText(this);
+            lastExtremeAlertAt = AppSettings.getLastAlertAt(this);
+        }
+        boolean sameContent = hazardSummary.equals(lastExtremeAlertKey);
+        String detail = hazardSummary + "，请注意安全防护。";
+
+        if (extremeAlert == null) {
+            extremeAlert = new ExtremeWeatherAlert(this);
+        }
+
+        // 通知：每天不限次数，但同样内容 2 小时内不重复提醒
+        if (AppSettings.isNotifyAlertEnabled(this)
+                && !(sameContent && now - lastExtremeAlertAt < 2L * 60L * 60L * 1000L)) {
+            extremeAlert.postNotification(detail);
+        }
+
+        // 悬浮窗：每天只弹一次
+        if (AppSettings.isOverlayAlertEnabled(this) && !hasShownOverlayToday()) {
+            extremeAlert.showOverlay(detail);
+            AppSettings.setLastOverlayDate(this, todayKey());
+        }
+
+        lastExtremeAlertKey = hazardSummary;
+        lastExtremeAlertAt = now;
+        AppSettings.setLastAlert(this, hazardSummary, now);
+    }
+
+    private boolean hasShownOverlayToday() {
+        return todayKey().equals(AppSettings.getLastOverlayDate(this));
+    }
+
+    private String todayKey() {
+        return new SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).format(new Date());
     }
 
     private String detectExtremeHazard(DailyForecast df, double tempCheck, double windCheck) {
@@ -845,9 +1107,20 @@ public class MainActivity extends Activity implements TtsManager.Callback, Locat
             simulatedOffline = false;
             layoutExtremeAlert.setVisibility(View.GONE);
             layoutStaleBanner.setVisibility(View.GONE);
+            if (extremeAlert != null) extremeAlert.dismissOverlay();
+            lastExtremeAlertKey = "";
+            lastExtremeAlertAt = 0L;
+            AppSettings.setLastAlert(this, "", 0L);
+            AppSettings.setLastOverlayDate(this, ""); // 测试用：重置“悬浮窗每天一次”的限制
             hasAutoSpoken = false;
-            Toast.makeText(this, "已恢复真实天气数据", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "已恢复真实天气数据（浮窗每日限制已重置）", Toast.LENGTH_SHORT).show();
             loadWeatherForCity(repository.getSavedCity(), false);
+            return;
+        }
+        if ("test_onboarding".equals(action)) {
+            AppSettings.setOnboardingDone(this, false);
+            weatherFlowStarted = false;
+            startOnboarding();
             return;
         }
         if ("test_open_data_panel".equals(action)) {
@@ -860,7 +1133,7 @@ public class MainActivity extends Activity implements TtsManager.Callback, Locat
         }
         if ("test_speak_now".equals(action)) {
             ttsPausedTemporarily = false;
-            btnToggleTts.setText("关闭播报");
+            updateTtsToggleLabel();
             speakTodayWeather(true);
             return;
         }
@@ -894,6 +1167,9 @@ public class MainActivity extends Activity implements TtsManager.Callback, Locat
 
         simulatedOffline = false;
         layoutStaleBanner.setVisibility(View.GONE);
+        lastExtremeAlertKey = "";
+        lastExtremeAlertAt = 0L;
+        AppSettings.setLastAlert(this, "", 0L);
         WeatherData mock;
         if ("test_extreme_heat".equals(action)) {
             mock = buildMockWeather("荆州石首市", 38, 29, 39, "晴", 0, 15, "南风 3级");
@@ -1075,10 +1351,88 @@ public class MainActivity extends Activity implements TtsManager.Callback, Locat
                 .show();
     }
 
+    /** 限制最大高度、超出后可滚动的容器，避免联想结果把弹窗撑出屏幕 */
+    private static class MaxHeightScrollView extends ScrollView {
+        private int maxHeightPx = 0;
+
+        MaxHeightScrollView(Context context) {
+            super(context);
+        }
+
+        void setMaxHeight(int px) {
+            maxHeightPx = px;
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+            if (maxHeightPx > 0 && getMeasuredHeight() > maxHeightPx) {
+                setMeasuredDimension(getMeasuredWidth(), maxHeightPx);
+            }
+        }
+    }
+
+    /** 一次城市选择弹窗的搜索上下文，用于丢弃过期的联想结果 */
+    private static class CitySearchSession {
+        final LinearLayout resultContainer;
+        final MaxHeightScrollView resultScroll;
+        final LinearLayout hotContainer;
+        final AlertDialog dialog;
+        int seq = 0;
+
+        CitySearchSession(LinearLayout resultContainer, MaxHeightScrollView resultScroll,
+                          LinearLayout hotContainer, AlertDialog dialog) {
+            this.resultContainer = resultContainer;
+            this.resultScroll = resultScroll;
+            this.hotContainer = hotContainer;
+            this.dialog = dialog;
+        }
+    }
+
+    /** 输入即联想：250ms 防抖，只输入一个字也会弹出建议 */
+    private static class CitySearchWatcher implements TextWatcher {
+        private final MainActivity host;
+        private final CitySearchSession session;
+        private Runnable pending;
+
+        CitySearchWatcher(MainActivity host, CitySearchSession session) {
+            this.host = host;
+            this.session = session;
+        }
+
+        void cancelPending() {
+            if (pending != null) {
+                host.mainHandler.removeCallbacks(pending);
+                pending = null;
+            }
+        }
+
+        @Override
+        public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+
+        @Override
+        public void onTextChanged(CharSequence s, int start, int before, int count) {
+            cancelPending();
+            final String q = s.toString().trim();
+            if (q.isEmpty()) {
+                session.seq++;
+                session.resultContainer.removeAllViews();
+                session.resultScroll.setVisibility(View.GONE);
+                session.hotContainer.setVisibility(View.VISIBLE);
+                return;
+            }
+            pending = () -> host.startCitySearch(q, session);
+            host.mainHandler.postDelayed(pending, 250L);
+        }
+
+        @Override
+        public void afterTextChanged(Editable s) {}
+    }
+
     private void showCityPickerDialog() {
         LinearLayout container = new LinearLayout(this);
         container.setOrientation(LinearLayout.VERTICAL);
-        container.setPadding(dp(18), dp(14), dp(18), dp(8));
+        container.setPadding(dp(18), dp(12), dp(18), dp(6));
 
         LinearLayout searchRow = new LinearLayout(this);
         searchRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -1087,8 +1441,9 @@ public class MainActivity extends Activity implements TtsManager.Callback, Locat
         final EditText etSearch = new EditText(this);
         LinearLayout.LayoutParams etLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         etSearch.setLayoutParams(etLp);
-        etSearch.setHint("输入城市或县名（如：石首、荆州）");
+        etSearch.setHint("输入城市或地区");
         etSearch.setSingleLine(true);
+        etSearch.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
         searchRow.addView(etSearch);
 
         Button btnSearch = new Button(this);
@@ -1098,8 +1453,18 @@ public class MainActivity extends Activity implements TtsManager.Callback, Locat
 
         final LinearLayout resultContainer = new LinearLayout(this);
         resultContainer.setOrientation(LinearLayout.VERTICAL);
-        resultContainer.setPadding(0, dp(6), 0, dp(6));
-        container.addView(resultContainer);
+
+        final MaxHeightScrollView resultScroll = new MaxHeightScrollView(this);
+        int screenHeight = getResources().getDisplayMetrics().heightPixels;
+        resultScroll.setMaxHeight(Math.max(dp(180), Math.round(screenHeight * 0.40f)));
+        resultScroll.setVisibility(View.GONE);
+        resultScroll.addView(resultContainer, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        container.addView(resultScroll);
+
+        final LinearLayout hotContainer = new LinearLayout(this);
+        hotContainer.setOrientation(LinearLayout.VERTICAL);
+        container.addView(hotContainer);
 
         TextView btnRelocate = new TextView(this);
         btnRelocate.setText("使用 GPS 自动定位");
@@ -1107,20 +1472,22 @@ public class MainActivity extends Activity implements TtsManager.Callback, Locat
         btnRelocate.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         btnRelocate.setTypeface(null, Typeface.BOLD);
         btnRelocate.setPadding(dp(4), dp(10), dp(4), dp(10));
-        container.addView(btnRelocate);
+        hotContainer.addView(btnRelocate);
 
         TextView tvHot = new TextView(this);
         tvHot.setText("常用城市");
         tvHot.setTextColor(0xFF666666);
         tvHot.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         tvHot.setPadding(dp(4), dp(6), dp(4), dp(6));
-        container.addView(tvHot);
+        hotContainer.addView(tvHot);
 
         final AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle("切换城市")
                 .setView(container)
                 .setNegativeButton("取消", null)
                 .create();
+
+        final CitySearchSession session = new CitySearchSession(resultContainer, resultScroll, hotContainer, dialog);
 
         btnRelocate.setOnClickListener(v -> {
             dialog.dismiss();
@@ -1151,63 +1518,165 @@ public class MainActivity extends Activity implements TtsManager.Callback, Locat
                 });
                 gridRow.addView(chip);
             }
-            container.addView(gridRow);
+            hotContainer.addView(gridRow);
         }
 
-        btnSearch.setOnClickListener(v -> {
-            final String q = etSearch.getText().toString().trim();
-            if (q.isEmpty()) return;
-            resultContainer.removeAllViews();
-            TextView loading = new TextView(MainActivity.this);
-            loading.setText("正在搜索「" + q + "」...");
-            loading.setTextColor(Color.GRAY);
-            loading.setPadding(dp(4), dp(6), dp(4), dp(6));
-            resultContainer.addView(loading);
+        // 输入即联想（250ms 防抖），只输入一个字也会弹出建议
+        final CitySearchWatcher watcher = new CitySearchWatcher(this, session);
+        etSearch.addTextChangedListener(watcher);
 
-            executor.execute(() -> {
-                try {
-                    final List<CityOption> list = repository.searchCities(q);
-                    mainHandler.post(() -> {
-                        if (isFinishing() || isDestroyed()) return;
-                        resultContainer.removeAllViews();
-                        if (list.isEmpty()) {
-                            TextView empty = new TextView(MainActivity.this);
-                            empty.setText("未找到匹配城市，请换个名称试试");
-                            empty.setTextColor(Color.GRAY);
-                            empty.setPadding(dp(4), dp(6), dp(4), dp(6));
-                            resultContainer.addView(empty);
-                            return;
-                        }
-                        for (final CityOption item : list) {
-                            TextView tv = new TextView(MainActivity.this);
-                            tv.setText(item.getDisplayName());
-                            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-                            tv.setTextColor(0xFF111111);
-                            tv.setPadding(dp(6), dp(9), dp(6), dp(9));
-                            tv.setOnClickListener(v2 -> {
-                                dialog.dismiss();
-                                repository.saveCity(item, true);
-                                hasAutoSpoken = false;
-                                loadWeatherForCity(item, true);
-                            });
-                            resultContainer.addView(tv);
-                        }
-                    });
-                } catch (Exception e) {
-                    mainHandler.post(() -> {
-                        if (isFinishing() || isDestroyed()) return;
-                        resultContainer.removeAllViews();
-                        TextView err = new TextView(MainActivity.this);
-                        err.setText("搜索失败，请检查网络连接");
-                        err.setTextColor(0xFFB81D24);
-                        err.setPadding(dp(4), dp(6), dp(4), dp(6));
-                        resultContainer.addView(err);
-                    });
-                }
-            });
+        btnSearch.setOnClickListener(v -> {
+            String q = etSearch.getText().toString().trim();
+            if (q.isEmpty()) {
+                Toast.makeText(MainActivity.this, "请先输入城市或区县名称", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            watcher.cancelPending();
+            startCitySearch(q, session);
+        });
+
+        etSearch.setOnEditorActionListener((v, actionId, event) -> {
+            String q = etSearch.getText().toString().trim();
+            if (!q.isEmpty()) {
+                startCitySearch(q, session);
+            }
+            return true;
         });
 
         dialog.show();
+        etSearch.requestFocus();
+    }
+
+    private void startCitySearch(final String query, final CitySearchSession session) {
+        final int mySeq = ++session.seq;
+        session.resultScroll.setVisibility(View.VISIBLE);
+        session.hotContainer.setVisibility(View.GONE);
+        session.resultContainer.removeAllViews();
+        addCitySearchHint(session.resultContainer, "正在搜索「" + query + "」...", 0xFF999999);
+
+        executor.execute(() -> {
+            List<CityOption> list = new ArrayList<>();
+            boolean failed = false;
+            try {
+                list = repository.searchCities(query);
+            } catch (Exception e) {
+                failed = true;
+            }
+            final List<CityOption> results = list;
+            final boolean hasError = failed;
+            mainHandler.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (mySeq != session.seq) return; // 已有更新的输入，丢弃过期结果
+                session.resultContainer.removeAllViews();
+                if (results.isEmpty()) {
+                    if (hasError) {
+                        addCitySearchHint(session.resultContainer, "搜索失败，请检查网络连接", 0xFFB81D24);
+                    } else {
+                        addCitySearchHint(session.resultContainer,
+                                "未找到「" + query + "」，可只输入第一个字再试，如「闵」", 0xFF888888);
+                    }
+                    return;
+                }
+                for (int i = 0; i < results.size(); i++) {
+                    session.resultContainer.addView(
+                            buildCityResultRow(results.get(i), query, session));
+                    if (i < results.size() - 1) {
+                        View divider = new View(MainActivity.this);
+                        divider.setLayoutParams(new LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
+                        divider.setBackgroundColor(0xFFF0F0F0);
+                        session.resultContainer.addView(divider);
+                    }
+                }
+            });
+        });
+    }
+
+    private void addCitySearchHint(LinearLayout parent, String text, int color) {
+        TextView tv = new TextView(this);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        tv.setLayoutParams(lp);
+        tv.setText(text);
+        tv.setTextColor(color);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        tv.setPadding(dp(4), dp(8), dp(4), dp(8));
+        parent.addView(tv);
+    }
+
+    private View buildCityResultRow(final CityOption item, String query, final CitySearchSession session) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.VERTICAL);
+        row.setPadding(dp(4), dp(10), dp(4), dp(10));
+
+        TextView tvMain = new TextView(this);
+        tvMain.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        tvMain.setText(highlightQuery(item.name, query));
+        tvMain.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        tvMain.setTextColor(0xFF111111);
+        row.addView(tvMain);
+
+        String path = buildCityPath(item);
+        if (!TextUtils.isEmpty(path)) {
+            TextView tvSub = new TextView(this);
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            slp.topMargin = dp(3);
+            tvSub.setLayoutParams(slp);
+            tvSub.setText(path);
+            tvSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            tvSub.setTextColor(0xFF888888);
+            row.addView(tvSub);
+        }
+
+        row.setOnClickListener(v -> {
+            session.dialog.dismiss();
+            repository.saveCity(item, true);
+            hasAutoSpoken = false;
+            loadWeatherForCity(item, true);
+        });
+        return row;
+    }
+
+    private CharSequence highlightQuery(String name, String query) {
+        if (TextUtils.isEmpty(name) || TextUtils.isEmpty(query)) return name;
+        String n = name;
+        String q = query.trim();
+        int idx = n.indexOf(q);
+        if (idx < 0) {
+            String stripped = q;
+            String[] suffixes = {"特别行政区", "自治区", "自治州", "自治县", "地区", "新区", "省", "市", "区", "县", "旗", "盟"};
+            for (String suf : suffixes) {
+                if (stripped.length() > suf.length() && stripped.endsWith(suf)) {
+                    stripped = stripped.substring(0, stripped.length() - suf.length());
+                    break;
+                }
+            }
+            idx = stripped.isEmpty() ? -1 : n.indexOf(stripped);
+            q = stripped;
+        }
+        if (idx < 0 || q.isEmpty()) return n;
+        SpannableString span = new SpannableString(n);
+        span.setSpan(new StyleSpan(Typeface.BOLD), idx, Math.min(n.length(), idx + q.length()),
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return span;
+    }
+
+    private String buildCityPath(CityOption item) {
+        StringBuilder sb = new StringBuilder();
+        if (!TextUtils.isEmpty(item.province)) {
+            sb.append(item.province);
+        }
+        if (!TextUtils.isEmpty(item.city) && !item.city.equals(item.province)) {
+            if (sb.length() > 0) sb.append(" · ");
+            sb.append(item.city);
+        }
+        if (!TextUtils.isEmpty(item.county) && !item.name.contains(item.county)) {
+            if (sb.length() > 0) sb.append(" · ");
+            sb.append(item.county);
+        }
+        return sb.toString();
     }
 
     private int dp(int value) {
@@ -1220,6 +1689,9 @@ public class MainActivity extends Activity implements TtsManager.Callback, Locat
         super.onDestroy();
         mainHandler.removeCallbacks(extremeFlashTask);
         stopGpsListening();
+        if (extremeAlert != null) {
+            extremeAlert.dismissOverlay();
+        }
         if (connectivityManager != null && netStateCallback != null) {
             try {
                 connectivityManager.unregisterNetworkCallback(netStateCallback);
