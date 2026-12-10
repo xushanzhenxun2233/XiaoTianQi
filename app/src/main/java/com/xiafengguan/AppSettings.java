@@ -93,12 +93,12 @@ public final class AppSettings {
     }
 
     public static String getApiDisplayName(String apiId) {
-        if (API_OPEN_METEO.equals(apiId)) return "Open-Meteo（全球 10 天）";
-        if (API_OPEN_METEO_CMA.equals(apiId)) return "Open-Meteo（中国气象局 CMA）";
-        if (API_WTTR.equals(apiId)) return "wttr.in（免 Key 实时天气）";
-        if (API_SEVENTIMER.equals(apiId)) return "7Timer!（7 天轻量气象）";
-        if (API_CUSTOM.equals(apiId)) return "自定义 API";
-        return "腾讯天气（国内直连 · 默认）";
+        if (API_OPEN_METEO.equals(apiId)) return "Open-Meteo — 全球覆盖，支持10天预报";
+        if (API_OPEN_METEO_CMA.equals(apiId)) return "Open-Meteo CMA — 中国气象局数值模型";
+        if (API_WTTR.equals(apiId)) return "wttr.in — 免Key，实时体感与湿度全";
+        if (API_SEVENTIMER.equals(apiId)) return "7Timer! — 极简轻量最省流量";
+        if (API_CUSTOM.equals(apiId)) return "自定义 API — 自由接入第三方接口";
+        return "腾讯天气 — 国内直连最快，支持县级市";
     }
 
     /**

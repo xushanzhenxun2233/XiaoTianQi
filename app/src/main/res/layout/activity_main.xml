@@ -95,12 +95,12 @@
                 android:id="@+id/tvCurrentTemp"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
+                android:layout_marginTop="8dp"
                 android:gravity="center"
                 android:includeFontPadding="false"
                 android:text="--°"
                 android:textColor="#FFFFFF"
-                android:textSize="84dp"
+                android:textSize="108dp"
                 android:textStyle="bold" />
 
             <!-- 紧挨气温下方：整天气温 + 天气状态 + 风向风速 -->

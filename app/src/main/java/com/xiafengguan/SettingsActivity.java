@@ -1,7 +1,8 @@
 package com.xiafengguan;
 
 import android.app.Activity;
-import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Typeface;
@@ -9,7 +10,6 @@ import android.os.Bundle;
 import android.util.TypedValue;
 import android.view.View;
 import android.widget.EditText;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -29,13 +29,14 @@ public class SettingsActivity extends Activity implements TtsManager.Callback {
     private TextView btnRateFast;
     private TextView btnTestVoice;
 
-    private TextView tvProviderName;
     private LinearLayout layoutApiOptions;
     private LinearLayout layoutCustomApiBox;
     private EditText etCustomApiUrl;
     private final List<TextView> apiOptionViews = new ArrayList<>();
     private final List<String> apiOptionIds = new ArrayList<>();
     private TtsManager ttsManager;
+    private int authorClickCount = 0;
+    private long lastAuthorClickTime = 0L;
 
     @Override
     protected void attachBaseContext(Context newBase) {
@@ -63,13 +64,11 @@ public class SettingsActivity extends Activity implements TtsManager.Callback {
         btnRateFast = findViewById(R.id.btnRateFast);
         btnTestVoice = findViewById(R.id.btnTestVoice);
 
-        tvProviderName = findViewById(R.id.tvProviderName);
         layoutApiOptions = findViewById(R.id.layoutApiOptions);
         layoutCustomApiBox = findViewById(R.id.layoutCustomApiBox);
         etCustomApiUrl = findViewById(R.id.etCustomApiUrl);
         TextView btnSaveCustomApi = findViewById(R.id.btnSaveCustomApi);
 
-        tvProviderName.setText("当前使用：" + AppSettings.getWeatherProvider(this));
         etCustomApiUrl.setText(AppSettings.getCustomApiUrl(this));
         btnSaveCustomApi.setOnClickListener(v -> {
             String url = etCustomApiUrl.getText().toString().trim();
@@ -80,7 +79,6 @@ public class SettingsActivity extends Activity implements TtsManager.Callback {
             AppSettings.setCustomApiUrl(this, url);
             AppSettings.setSelectedApiId(this, AppSettings.API_CUSTOM);
             AppSettings.setWeatherProvider(this, "自定义 API");
-            tvProviderName.setText("当前使用：自定义 API");
             refreshSelectionStates();
             Toast.makeText(this, "自定义 API 已保存，返回主页将自动刷新", Toast.LENGTH_SHORT).show();
         });
@@ -103,10 +101,31 @@ public class SettingsActivity extends Activity implements TtsManager.Callback {
             }
         });
 
-        ImageView ivWechat = findViewById(R.id.ivQrWechat);
-        ImageView ivDouyin = findViewById(R.id.ivQrDouyin);
-        ivWechat.setOnClickListener(v -> showZoomQrDialog("微信扫码联系", R.drawable.qr_wechat));
-        ivDouyin.setOnClickListener(v -> showZoomQrDialog("抖音扫码联系", R.drawable.qr_douyin));
+        TextView tvAuthorCredit = findViewById(R.id.tvAuthorCredit);
+        TextView tvContactEmail = findViewById(R.id.tvContactEmail);
+        LinearLayout layoutTestSection = findViewById(R.id.layoutTestSection);
+
+        tvAuthorCredit.setOnClickListener(v -> {
+            long now = System.currentTimeMillis();
+            if (now - lastAuthorClickTime > 2000) {
+                authorClickCount = 0;
+            }
+            lastAuthorClickTime = now;
+            authorClickCount++;
+            if (authorClickCount >= 5) {
+                authorClickCount = 0;
+                layoutTestSection.setVisibility(View.VISIBLE);
+                Toast.makeText(this, "已进入功能测试（Test）", Toast.LENGTH_SHORT).show();
+            }
+        });
+
+        tvContactEmail.setOnClickListener(v -> {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("email", "2814034633@qq.com"));
+                Toast.makeText(this, "已复制邮箱：2814034633@qq.com", Toast.LENGTH_SHORT).show();
+            }
+        });
 
         setupTestButtons();
         refreshSelectionStates();
@@ -139,10 +158,7 @@ public class SettingsActivity extends Activity implements TtsManager.Callback {
                 AppSettings.setSelectedApiId(this, id);
                 if (!AppSettings.API_CUSTOM.equals(id)) {
                     AppSettings.setWeatherProvider(this, AppSettings.getApiDisplayName(id));
-                    tvProviderName.setText("当前使用：" + AppSettings.getApiDisplayName(id));
                     Toast.makeText(this, "已切换为：" + AppSettings.getApiDisplayName(id), Toast.LENGTH_SHORT).show();
-                } else {
-                    tvProviderName.setText("当前使用：自定义 API");
                 }
                 refreshSelectionStates();
             });
@@ -249,26 +265,6 @@ public class SettingsActivity extends Activity implements TtsManager.Callback {
             tv.setTextColor(0xFF222222);
             tv.setTypeface(null, Typeface.NORMAL);
         }
-    }
-
-    private void showZoomQrDialog(String title, int drawableRes) {
-        ImageView iv = new ImageView(this);
-        iv.setImageResource(drawableRes);
-        iv.setAdjustViewBounds(true);
-        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        int pad = Math.round(24 * getResources().getDisplayMetrics().density);
-        iv.setPadding(pad, pad, pad, pad);
-
-        LinearLayout wrap = new LinearLayout(this);
-        wrap.setBackgroundColor(0xFFFFFFFF);
-        wrap.addView(iv, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-
-        new AlertDialog.Builder(this)
-                .setTitle(title)
-                .setView(wrap)
-                .setPositiveButton("关闭", null)
-                .show();
     }
 
     @Override
